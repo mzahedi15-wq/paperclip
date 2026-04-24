@@ -2116,3 +2116,327 @@ describeEmbeddedPostgres("issueService.clearExecutionRunIfTerminal", () => {
     expect(row).toEqual({ executionRunId: null, executionLockedAt: null });
   });
 });
+
+// ---------------------------------------------------------------------------
+// Stale execution-lock fix (UND-2520)
+// ---------------------------------------------------------------------------
+
+describeEmbeddedPostgres("issueService.update — execution lock cleared on reassignment", () => {
+  let db!: ReturnType<typeof createDb>;
+  let svc!: ReturnType<typeof issueService>;
+  let tempDb: Awaited<ReturnType<typeof startEmbeddedPostgresTestDatabase>> | null = null;
+
+  beforeAll(async () => {
+    tempDb = await startEmbeddedPostgresTestDatabase("paperclip-issues-stale-exec-lock-");
+    db = createDb(tempDb.connectionString);
+    svc = issueService(db);
+  }, 20_000);
+
+  afterEach(async () => {
+    await db.delete(issueComments);
+    await db.delete(issueRelations);
+    await db.delete(issueInboxArchives);
+    await db.delete(activityLog);
+    await db.delete(issues);
+    await db.delete(heartbeatRuns);
+    await db.delete(executionWorkspaces);
+    await db.delete(projectWorkspaces);
+    await db.delete(projects);
+    await db.delete(goals);
+    await db.delete(agents);
+    await db.delete(instanceSettings);
+    await db.delete(companies);
+  });
+
+  afterAll(async () => {
+    await tempDb?.cleanup();
+  });
+
+  async function seedReassignmentScenario() {
+    const companyId = randomUUID();
+    const agentA = randomUUID();
+    const agentB = randomUUID();
+    const staleRunId = randomUUID();
+    const issueId = randomUUID();
+
+    await db.insert(companies).values({
+      id: companyId,
+      name: "Paperclip",
+      issuePrefix: `T${companyId.replace(/-/g, "").slice(0, 6).toUpperCase()}`,
+      requireBoardApprovalForNewAgents: false,
+    });
+    for (const [id, name] of [[agentA, "AgentA"], [agentB, "AgentB"]] as const) {
+      await db.insert(agents).values({
+        id,
+        companyId,
+        name,
+        role: "engineer",
+        status: "active",
+        adapterType: "codex_local",
+        adapterConfig: {},
+        runtimeConfig: {},
+        permissions: {},
+      });
+    }
+    await db.insert(heartbeatRuns).values({
+      id: staleRunId,
+      companyId,
+      agentId: agentA,
+      status: "succeeded",
+      invocationSource: "manual",
+    });
+    await db.insert(issues).values({
+      id: issueId,
+      companyId,
+      title: "Reassignment test",
+      status: "todo",
+      priority: "medium",
+      assigneeAgentId: agentA,
+      executionRunId: staleRunId,
+      executionAgentNameKey: "agenta",
+      executionLockedAt: new Date(),
+    });
+
+    return { companyId, agentA, agentB, issueId, staleRunId };
+  }
+
+  it("clears executionRunId when reassigning a non-in_progress issue to a new agent", async () => {
+    const { agentA, agentB, issueId } = await seedReassignmentScenario();
+
+    await svc.update(issueId, {
+      assigneeAgentId: agentB,
+    });
+
+    const row = await db
+      .select({
+        executionRunId: issues.executionRunId,
+        executionAgentNameKey: issues.executionAgentNameKey,
+        executionLockedAt: issues.executionLockedAt,
+        assigneeAgentId: issues.assigneeAgentId,
+      })
+      .from(issues)
+      .where(eq(issues.id, issueId))
+      .then((rows) => rows[0]);
+
+    expect(row?.assigneeAgentId).toBe(agentB);
+    expect(row?.executionRunId).toBeNull();
+    expect(row?.executionAgentNameKey).toBeNull();
+    expect(row?.executionLockedAt).toBeNull();
+  });
+
+  it("clears executionRunId on any reassignment, regardless of new status", async () => {
+    // The master source clears executionRunId on ALL reassignments, including when
+    // the new status is set to in_progress, so the new assignee always gets a clean lock.
+    const companyId = randomUUID();
+    const agentA = randomUUID();
+    const agentB = randomUUID();
+    const runId = randomUUID();
+    const issueId = randomUUID();
+
+    await db.insert(companies).values({
+      id: companyId,
+      name: "Paperclip",
+      issuePrefix: `T${companyId.replace(/-/g, "").slice(0, 6).toUpperCase()}`,
+      requireBoardApprovalForNewAgents: false,
+    });
+    for (const [id, name] of [[agentA, "AgentA"], [agentB, "AgentB"]] as const) {
+      await db.insert(agents).values({
+        id,
+        companyId,
+        name,
+        role: "engineer",
+        status: "active",
+        adapterType: "codex_local",
+        adapterConfig: {},
+        runtimeConfig: {},
+        permissions: {},
+      });
+    }
+    await db.insert(heartbeatRuns).values({
+      id: runId,
+      companyId,
+      agentId: agentA,
+      status: "succeeded",
+      invocationSource: "manual",
+    });
+    await db.insert(issues).values({
+      id: issueId,
+      companyId,
+      title: "Reassignment to in_progress",
+      status: "todo",
+      priority: "medium",
+      assigneeAgentId: agentA,
+      executionRunId: runId,
+      executionAgentNameKey: "agenta",
+      executionLockedAt: new Date(),
+    });
+
+    // Reassign to agentB while setting in_progress — executionRunId is always
+    // cleared on reassignment so agentB gets a clean lock.
+    await svc.update(issueId, {
+      assigneeAgentId: agentB,
+      status: "in_progress",
+    });
+
+    const row = await db
+      .select({ executionRunId: issues.executionRunId, assigneeAgentId: issues.assigneeAgentId })
+      .from(issues)
+      .where(eq(issues.id, issueId))
+      .then((rows) => rows[0]);
+
+    expect(row?.assigneeAgentId).toBe(agentB);
+    expect(row?.executionRunId).toBeNull();
+  });
+});
+
+describeEmbeddedPostgres("issueService.checkout — stale executionRunId recovery", () => {
+  let db!: ReturnType<typeof createDb>;
+  let svc!: ReturnType<typeof issueService>;
+  let tempDb: Awaited<ReturnType<typeof startEmbeddedPostgresTestDatabase>> | null = null;
+
+  beforeAll(async () => {
+    tempDb = await startEmbeddedPostgresTestDatabase("paperclip-issues-checkout-stale-exec-");
+    db = createDb(tempDb.connectionString);
+    svc = issueService(db);
+  }, 20_000);
+
+  afterEach(async () => {
+    await db.delete(issueComments);
+    await db.delete(issueRelations);
+    await db.delete(issueInboxArchives);
+    await db.delete(activityLog);
+    await db.delete(issues);
+    await db.delete(heartbeatRuns);
+    await db.delete(executionWorkspaces);
+    await db.delete(projectWorkspaces);
+    await db.delete(projects);
+    await db.delete(goals);
+    await db.delete(agents);
+    await db.delete(instanceSettings);
+    await db.delete(companies);
+  });
+
+  afterAll(async () => {
+    await tempDb?.cleanup();
+  });
+
+  it("recovers checkout when a non-in_progress issue has a stale (terminal) executionRunId", async () => {
+    // Reproduce the exact scenario from UND-2518: issue was reassigned, checkoutRunId
+    // was cleared, but executionRunId still holds a terminal run from the old assignee.
+    const companyId = randomUUID();
+    const agentId = randomUUID();
+    const staleRunId = randomUUID();
+    const newRunId = randomUUID();
+    const issueId = randomUUID();
+
+    await db.insert(companies).values({
+      id: companyId,
+      name: "Paperclip",
+      issuePrefix: `T${companyId.replace(/-/g, "").slice(0, 6).toUpperCase()}`,
+      requireBoardApprovalForNewAgents: false,
+    });
+    await db.insert(agents).values({
+      id: agentId,
+      companyId,
+      name: "TestAgent",
+      role: "engineer",
+      status: "active",
+      adapterType: "codex_local",
+      adapterConfig: {},
+      runtimeConfig: {},
+      permissions: {},
+    });
+    // Stale terminal run
+    await db.insert(heartbeatRuns).values({
+      id: staleRunId,
+      companyId,
+      agentId,
+      status: "succeeded",
+      invocationSource: "manual",
+    });
+    // New run (current actor)
+    await db.insert(heartbeatRuns).values({
+      id: newRunId,
+      companyId,
+      agentId,
+      status: "running",
+      invocationSource: "manual",
+    });
+    // Issue: assigned, todo, checkoutRunId=null, executionRunId=staleRunId
+    await db.insert(issues).values({
+      id: issueId,
+      companyId,
+      title: "Stale lock recovery test",
+      status: "todo",
+      priority: "medium",
+      assigneeAgentId: agentId,
+      checkoutRunId: null,
+      executionRunId: staleRunId,
+    });
+
+    // Checkout should succeed despite the stale executionRunId
+    const result = await svc.checkout(issueId, agentId, ["todo", "backlog", "blocked"], newRunId);
+
+    expect(result.status).toBe("in_progress");
+    expect(result.checkoutRunId).toBe(newRunId);
+    expect(result.executionRunId).toBe(newRunId);
+    expect(result.assigneeAgentId).toBe(agentId);
+  });
+
+  it("rejects checkout when a non-in_progress issue has a live executionRunId", async () => {
+    const companyId = randomUUID();
+    const agentId = randomUUID();
+    const liveRunId = randomUUID();
+    const newRunId = randomUUID();
+    const issueId = randomUUID();
+
+    await db.insert(companies).values({
+      id: companyId,
+      name: "Paperclip",
+      issuePrefix: `T${companyId.replace(/-/g, "").slice(0, 6).toUpperCase()}`,
+      requireBoardApprovalForNewAgents: false,
+    });
+    await db.insert(agents).values({
+      id: agentId,
+      companyId,
+      name: "TestAgent",
+      role: "engineer",
+      status: "active",
+      adapterType: "codex_local",
+      adapterConfig: {},
+      runtimeConfig: {},
+      permissions: {},
+    });
+    // Live run (should block checkout)
+    await db.insert(heartbeatRuns).values({
+      id: liveRunId,
+      companyId,
+      agentId,
+      status: "running",
+      invocationSource: "manual",
+    });
+    // New actor run
+    await db.insert(heartbeatRuns).values({
+      id: newRunId,
+      companyId,
+      agentId,
+      status: "running",
+      invocationSource: "manual",
+    });
+    await db.insert(issues).values({
+      id: issueId,
+      companyId,
+      title: "Live lock should block",
+      status: "todo",
+      priority: "medium",
+      assigneeAgentId: agentId,
+      checkoutRunId: null,
+      executionRunId: liveRunId,
+    });
+
+    // Checkout must be rejected — the live executionRunId still holds the lock
+    await expect(
+      svc.checkout(issueId, agentId, ["todo", "backlog", "blocked"], newRunId),
+    ).rejects.toThrow(/checkout conflict/i);
+  });
+});

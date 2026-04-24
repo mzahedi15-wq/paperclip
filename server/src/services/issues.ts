@@ -1323,6 +1323,61 @@ export function issueService(db: Db) {
     return adopted;
   }
 
+  /**
+   * Adopts an issue for checkout when the issue is not in_progress, has no
+   * checkoutRunId, but still holds a stale executionRunId from a previous run.
+   *
+   * This happens after reassignment when the old executionRunId was not cleared
+   * (e.g. a race between reassignment and a completed heartbeat run). The actor
+   * can take over if and only if the stored executionRunId is terminal/missing.
+   */
+  async function adoptStaleExecutionRunForCheckout(input: {
+    issueId: string;
+    actorAgentId: string;
+    actorRunId: string;
+    expectedExecutionRunId: string;
+    expectedStatuses: string[];
+    issueIsUnassigned: boolean;
+  }) {
+    const stale = await isTerminalOrMissingHeartbeatRun(input.expectedExecutionRunId);
+    if (!stale) return null;
+
+    const now = new Date();
+    const adopted = await db
+      .update(issues)
+      .set({
+        assigneeAgentId: input.actorAgentId,
+        assigneeUserId: null,
+        checkoutRunId: input.actorRunId,
+        executionRunId: input.actorRunId,
+        executionLockedAt: now,
+        status: "in_progress",
+        startedAt: now,
+        updatedAt: now,
+      })
+      .where(
+        and(
+          eq(issues.id, input.issueId),
+          inArray(issues.status, input.expectedStatuses),
+          input.issueIsUnassigned
+            ? isNull(issues.assigneeAgentId)
+            : eq(issues.assigneeAgentId, input.actorAgentId),
+          isNull(issues.checkoutRunId),
+          eq(issues.executionRunId, input.expectedExecutionRunId),
+        ),
+      )
+      .returning({
+        id: issues.id,
+        status: issues.status,
+        assigneeAgentId: issues.assigneeAgentId,
+        checkoutRunId: issues.checkoutRunId,
+        executionRunId: issues.executionRunId,
+      })
+      .then((rows) => rows[0] ?? null);
+
+    return adopted;
+  }
+
   async function clearExecutionRunIfTerminal(issueId: string): Promise<boolean> {
     return db.transaction(async (tx) => {
       await tx.execute(
@@ -2356,6 +2411,34 @@ export function issueService(db: Db) {
         .then((rows) => rows[0] ?? null);
 
       if (!current) throw notFound("Issue not found");
+
+      // Stale executionRunId recovery: issue is not in_progress, checkoutRunId is
+      // already null (cleared by reassignment), but a terminal executionRunId from
+      // a previous owner is still present and blocks the executionLockCondition.
+      // If the stored executionRunId is terminal/missing, adopt and proceed.
+      if (
+        checkoutRunId &&
+        current.status !== "in_progress" &&
+        current.checkoutRunId == null &&
+        current.executionRunId &&
+        current.executionRunId !== checkoutRunId &&
+        (current.assigneeAgentId == null || current.assigneeAgentId === agentId)
+      ) {
+        const adopted = await adoptStaleExecutionRunForCheckout({
+          issueId: id,
+          actorAgentId: agentId,
+          actorRunId: checkoutRunId,
+          expectedExecutionRunId: current.executionRunId,
+          expectedStatuses,
+          issueIsUnassigned: current.assigneeAgentId == null,
+        });
+        if (adopted) {
+          const row = await db.select().from(issues).where(eq(issues.id, id)).then((rows) => rows[0] ?? null);
+          if (!row) throw notFound("Issue not found");
+          const [enriched] = await withIssueLabels(db, [row]);
+          return enriched;
+        }
+      }
 
       if (
         current.assigneeAgentId === agentId &&
