@@ -29,4 +29,9 @@ export {
   createEmbeddedPostgresLogBuffer,
   formatEmbeddedPostgresError,
 } from "./embedded-postgres-error.js";
+export {
+  trimHeartbeatRunResultJson,
+  type TrimHeartbeatRunResultJsonOptions,
+  type TrimHeartbeatRunResultJsonResult,
+} from "./heartbeat-run-retention.js";
 export * from "./schema/index.js";

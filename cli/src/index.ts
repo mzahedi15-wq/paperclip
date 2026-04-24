@@ -5,6 +5,7 @@ import { envCommand } from "./commands/env.js";
 import { configure } from "./commands/configure.js";
 import { addAllowedHostname } from "./commands/allowed-hostname.js";
 import { heartbeatRun } from "./commands/heartbeat-run.js";
+import { heartbeatTrimResultsCommand } from "./commands/heartbeat-result-retention.js";
 import { runCommand } from "./commands/run.js";
 import { bootstrapCeoInvite } from "./commands/auth-bootstrap-ceo.js";
 import { dbBackupCommand } from "./commands/db-backup.js";
@@ -134,6 +135,15 @@ heartbeat
   .option("--json", "Output raw JSON where applicable")
   .option("--debug", "Show raw adapter stdout/stderr JSON chunks")
   .action(heartbeatRun);
+
+heartbeat
+  .command("trim-results")
+  .description("Clear stale heartbeat result_json payloads from the local Paperclip database")
+  .option("-c, --config <path>", "Path to config file")
+  .option("-d, --data-dir <path>", DATA_DIR_OPTION_HELP)
+  .option("--older-than-hours <hours>", "Retention window before result_json blobs are trimmed", (value) => Number(value))
+  .option("--json", "Output raw JSON")
+  .action(heartbeatTrimResultsCommand);
 
 registerContextCommands(program);
 registerCompanyCommands(program);
