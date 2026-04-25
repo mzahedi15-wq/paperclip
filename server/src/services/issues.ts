@@ -1880,6 +1880,25 @@ export function issueService(db: Db) {
       };
     },
 
+    /**
+     * Returns minimal parent info needed for child-completion fan-in notification.
+     * Returns null if parent not found (fail-closed: caller should skip notification, not throw).
+     */
+    getParentForChildCompletionFanIn: async (parentIssueId: string) => {
+      const parent = await db
+        .select({
+          id: issues.id,
+          companyId: issues.companyId,
+          identifier: issues.identifier,
+          title: issues.title,
+          assigneeAgentId: issues.assigneeAgentId,
+        })
+        .from(issues)
+        .where(eq(issues.id, parentIssueId))
+        .then((rows) => rows[0] ?? null);
+      return parent ?? null;
+    },
+
     createChild: async (
       parentIssueId: string,
       data: IssueChildCreateInput,

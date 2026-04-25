@@ -11,6 +11,7 @@ const mockIssueService = vi.hoisted(() => ({
   getById: vi.fn(),
   getRelationSummaries: vi.fn(),
   getWakeableParentAfterChildCompletion: vi.fn(),
+  getParentForChildCompletionFanIn: vi.fn(),
   listWakeableBlockedDependents: vi.fn(),
   update: vi.fn(),
 }));
@@ -183,6 +184,7 @@ describe("issue workspace command authorization", () => {
     mockIssueService.getByIdentifier.mockResolvedValue(null);
     mockIssueService.getRelationSummaries.mockResolvedValue({ blockedBy: [], blocks: [] });
     mockIssueService.getWakeableParentAfterChildCompletion.mockResolvedValue(null);
+    mockIssueService.getParentForChildCompletionFanIn.mockResolvedValue(null);
     mockIssueService.listWakeableBlockedDependents.mockResolvedValue([]);
     mockIssueService.assertCheckoutOwner.mockResolvedValue({ adoptedFromRunId: null });
     mockIssueService.update.mockResolvedValue(makeIssue());

@@ -13,6 +13,8 @@ const mockIssueService = vi.hoisted(() => ({
   update: vi.fn(),
   listWakeableBlockedDependents: vi.fn(),
   getWakeableParentAfterChildCompletion: vi.fn(),
+  getParentForChildCompletionFanIn: vi.fn(),
+  addComment: vi.fn(),
   findMentionedAgents: vi.fn(async () => []),
 }));
 
@@ -111,6 +113,8 @@ describe("issue dependency wakeups in issue routes", () => {
     mockIssueService.getRelationSummaries.mockResolvedValue({ blockedBy: [], blocks: [] });
     mockIssueService.listWakeableBlockedDependents.mockResolvedValue([]);
     mockIssueService.getWakeableParentAfterChildCompletion.mockResolvedValue(null);
+    mockIssueService.getParentForChildCompletionFanIn.mockResolvedValue(null);
+    mockIssueService.addComment.mockResolvedValue({ id: "comment-1", body: "", createdAt: new Date() });
   });
 
   it("wakes dependents when the final blocker transitions to done", async () => {

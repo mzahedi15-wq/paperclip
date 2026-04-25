@@ -2417,6 +2417,63 @@ export function issueRoutes(
             },
           });
         }
+
+        // Child-completion fan-in: post a system comment on the parent and wake its assignee.
+        // becameDone guard ensures no duplicate notification if patched to done repeatedly.
+        if (issue.parentId) {
+          try {
+            const parentForFanIn = await svc.getParentForChildCompletionFanIn(issue.parentId);
+            if (parentForFanIn) {
+              const childIdentifier = issue.identifier ?? issue.id;
+              const childPrefix = childIdentifier.includes("-") ? childIdentifier.split("-")[0] : null;
+              const childLink = childPrefix
+                ? `[${childIdentifier}](/${childPrefix}/issues/${childIdentifier})`
+                : childIdentifier;
+              const completedAt = issue.completedAt ?? issue.updatedAt;
+              const commentBody = [
+                `**Child issue completed:** ${childLink} — ${issue.title}`,
+                "",
+                `- **Assignee:** ${issue.assigneeAgentId ?? "unassigned"}`,
+                `- **Completed at:** ${completedAt instanceof Date ? completedAt.toISOString() : String(completedAt)}`,
+              ].join("\n");
+              const fanInComment = await svc.addComment(parentForFanIn.id, commentBody, {
+                agentId: undefined,
+                userId: undefined,
+                runId: actor.runId,
+              });
+              if (parentForFanIn.assigneeAgentId) {
+                addWakeup(parentForFanIn.assigneeAgentId, {
+                  source: "automation",
+                  triggerDetail: "system",
+                  reason: "child_issue_completed",
+                  payload: {
+                    issueId: parentForFanIn.id,
+                    parentIssueId: parentForFanIn.id,
+                    childIssueId: issue.id,
+                    commentId: fanInComment.id,
+                  },
+                  requestedByActorType: actor.actorType,
+                  requestedByActorId: actor.actorId,
+                  contextSnapshot: {
+                    issueId: parentForFanIn.id,
+                    taskId: parentForFanIn.id,
+                    commentId: fanInComment.id,
+                    wakeCommentId: fanInComment.id,
+                    wakeReason: "child_issue_completed",
+                    source: "issue.child_completed",
+                    childIssueId: issue.id,
+                    parentIssueId: parentForFanIn.id,
+                  },
+                });
+              }
+            }
+          } catch (err) {
+            logger.warn(
+              { err, issueId: issue.id, parentId: issue.parentId },
+              "failed to post child-completion fan-in notification on parent",
+            );
+          }
+        }
       }
 
       const becameTerminal =

@@ -12,6 +12,7 @@ const mockIssueService = vi.hoisted(() => ({
   getRelationSummaries: vi.fn(),
   listWakeableBlockedDependents: vi.fn(),
   getWakeableParentAfterChildCompletion: vi.fn(),
+  getParentForChildCompletionFanIn: vi.fn(),
 }));
 
 const mockHeartbeatService = vi.hoisted(() => ({
@@ -108,6 +109,7 @@ describe("issue execution policy routes", () => {
     mockIssueService.getRelationSummaries.mockResolvedValue({ blockedBy: [], blocks: [] });
     mockIssueService.listWakeableBlockedDependents.mockResolvedValue([]);
     mockIssueService.getWakeableParentAfterChildCompletion.mockResolvedValue(null);
+    mockIssueService.getParentForChildCompletionFanIn.mockResolvedValue(null);
   });
 
   it("does not auto-start execution review when reviewers are added to an already in_review issue", async () => {
