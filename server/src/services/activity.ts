@@ -24,10 +24,13 @@ export interface ActivityFilters {
   entityType?: string;
   entityId?: string;
   limit?: number;
+  before?: string;
 }
 
 const DEFAULT_ACTIVITY_LIMIT = 100;
 const MAX_ACTIVITY_LIMIT = 500;
+const DEFAULT_RUNS_FOR_ISSUE_LIMIT = 25;
+const MAX_RUNS_FOR_ISSUE_LIMIT = 100;
 
 export function normalizeActivityLimit(limit: number | undefined) {
   if (!Number.isFinite(limit)) return DEFAULT_ACTIVITY_LIMIT;
@@ -325,7 +328,7 @@ export function activityService(db: Db) {
   }
 
   return {
-    list: (filters: ActivityFilters) => {
+    list: async (filters: ActivityFilters) => {
       const conditions = [eq(activityLog.companyId, filters.companyId)];
       const limit = normalizeActivityLimit(filters.limit);
 
@@ -337,6 +340,29 @@ export function activityService(db: Db) {
       }
       if (filters.entityId) {
         conditions.push(eq(activityLog.entityId, filters.entityId));
+      }
+
+      if (filters.before) {
+        const anchor = await db
+          .select({ id: activityLog.id, createdAt: activityLog.createdAt })
+          .from(activityLog)
+          .where(
+            and(
+              eq(activityLog.companyId, filters.companyId),
+              eq(activityLog.id, filters.before),
+            ),
+          )
+          .then((rows) => rows[0] ?? null);
+
+        if (!anchor) return [];
+        const anchorTs = anchor.createdAt.toISOString();
+        const anchorId = anchor.id;
+        conditions.push(
+          sql<boolean>`(
+            ${activityLog.createdAt} < ${anchorTs}::timestamptz
+            OR (${activityLog.createdAt} = ${anchorTs}::timestamptz AND ${activityLog.id} < ${anchorId})
+          )`,
+        );
       }
 
       return db
@@ -358,7 +384,7 @@ export function activityService(db: Db) {
             ),
           ),
         )
-        .orderBy(desc(activityLog.createdAt))
+        .orderBy(desc(activityLog.createdAt), desc(activityLog.id))
         .limit(limit)
         .then((rows) => rows.map((r) => r.activityLog));
     },
@@ -375,7 +401,10 @@ export function activityService(db: Db) {
         )
         .orderBy(desc(activityLog.createdAt)),
 
-    runsForIssue: async (companyId: string, issueId: string) => {
+    runsForIssue: async (companyId: string, issueId: string, opts?: { limit?: number | null }) => {
+      const limit = opts?.limit != null && Number.isFinite(opts.limit) && opts.limit > 0
+        ? Math.min(Math.floor(opts.limit), MAX_RUNS_FOR_ISSUE_LIMIT)
+        : DEFAULT_RUNS_FOR_ISSUE_LIMIT;
       scheduleRunLivenessBackfill(companyId, issueId);
       const runs = await db
         .select({
@@ -425,7 +454,8 @@ export function activityService(db: Db) {
             ),
           ),
         )
-        .orderBy(desc(heartbeatRuns.createdAt));
+        .orderBy(desc(heartbeatRuns.createdAt))
+        .limit(limit);
 
       if (runs.length === 0) return runs;
       const runIds = runs.map((run) => run.runId);

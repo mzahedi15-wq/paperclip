@@ -83,6 +83,7 @@ import {
 import type { PluginWorkerManager } from "../services/plugin-worker-manager.js";
 
 const MAX_ISSUE_COMMENT_LIMIT = 500;
+const DEFAULT_ISSUE_COMMENT_LIMIT = 50;
 const updateIssueRouteSchema = updateIssueSchema.extend({
   interrupt: z.boolean().optional(),
 });
@@ -2826,7 +2827,7 @@ export function issueRoutes(
     const limit =
       limitRaw && Number.isFinite(limitRaw) && limitRaw > 0
         ? Math.min(Math.floor(limitRaw), MAX_ISSUE_COMMENT_LIMIT)
-        : null;
+        : DEFAULT_ISSUE_COMMENT_LIMIT;
     const comments = await svc.listComments(id, {
       afterCommentId,
       order,

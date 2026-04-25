@@ -117,6 +117,153 @@ describeEmbeddedPostgres("activity service", () => {
     expect(result.map((event) => event.action)).toEqual(["test.newest", "test.middle"]);
   });
 
+  it("paginates activity list with before cursor", async () => {
+    const companyId = randomUUID();
+
+    await db.insert(companies).values({
+      id: companyId,
+      name: "Paperclip",
+      issuePrefix: `T${companyId.replace(/-/g, "").slice(0, 6).toUpperCase()}`,
+      requireBoardApprovalForNewAgents: false,
+    });
+
+    const rows = await db.insert(activityLog).values([
+      {
+        companyId,
+        actorType: "system",
+        actorId: "system",
+        action: "test.oldest",
+        entityType: "company",
+        entityId: companyId,
+        createdAt: new Date("2026-04-21T10:00:00.000Z"),
+      },
+      {
+        companyId,
+        actorType: "system",
+        actorId: "system",
+        action: "test.middle",
+        entityType: "company",
+        entityId: companyId,
+        createdAt: new Date("2026-04-21T11:00:00.000Z"),
+      },
+      {
+        companyId,
+        actorType: "system",
+        actorId: "system",
+        action: "test.newest",
+        entityType: "company",
+        entityId: companyId,
+        createdAt: new Date("2026-04-21T12:00:00.000Z"),
+      },
+    ]).returning();
+
+    const middleEntry = rows.find((r) => r.action === "test.middle");
+    if (!middleEntry) throw new Error("middle entry not found");
+
+    // Fetch page older than "test.middle" — should return only "test.oldest"
+    const result = await activityService(db).list({ companyId, before: middleEntry.id });
+
+    expect(result.map((event) => event.action)).toEqual(["test.oldest"]);
+  });
+
+  it("returns empty list when before cursor does not match any activity entry", async () => {
+    const companyId = randomUUID();
+
+    await db.insert(companies).values({
+      id: companyId,
+      name: "Paperclip",
+      issuePrefix: `T${companyId.replace(/-/g, "").slice(0, 6).toUpperCase()}`,
+      requireBoardApprovalForNewAgents: false,
+    });
+
+    const result = await activityService(db).list({ companyId, before: randomUUID() });
+
+    expect(result).toHaveLength(0);
+  });
+
+  it("caps issue run list at default limit when not specified", async () => {
+    const companyId = randomUUID();
+    const agentId = randomUUID();
+    const issueId = randomUUID();
+
+    await db.insert(companies).values({
+      id: companyId,
+      name: "Paperclip",
+      issuePrefix: `T${companyId.replace(/-/g, "").slice(0, 6).toUpperCase()}`,
+      requireBoardApprovalForNewAgents: false,
+    });
+
+    await db.insert(agents).values({
+      id: agentId,
+      companyId,
+      name: "CodexCoder",
+      role: "engineer",
+      status: "idle",
+      adapterType: "codex_local",
+      adapterConfig: {},
+      runtimeConfig: {},
+      permissions: {},
+    });
+
+    // Insert 30 runs — more than the default 25 cap
+    await db.insert(heartbeatRuns).values(
+      Array.from({ length: 30 }, (_, i) => ({
+        id: randomUUID(),
+        companyId,
+        agentId,
+        invocationSource: "assignment" as const,
+        status: "succeeded" as const,
+        contextSnapshot: { issueId },
+        createdAt: new Date(Date.now() - i * 1_000),
+      })),
+    );
+
+    const runs = await activityService(db).runsForIssue(companyId, issueId);
+
+    expect(runs.length).toBe(25);
+  });
+
+  it("respects explicit limit on issue run list", async () => {
+    const companyId = randomUUID();
+    const agentId = randomUUID();
+    const issueId = randomUUID();
+
+    await db.insert(companies).values({
+      id: companyId,
+      name: "Paperclip",
+      issuePrefix: `T${companyId.replace(/-/g, "").slice(0, 6).toUpperCase()}`,
+      requireBoardApprovalForNewAgents: false,
+    });
+
+    await db.insert(agents).values({
+      id: agentId,
+      companyId,
+      name: "CodexCoder",
+      role: "engineer",
+      status: "idle",
+      adapterType: "codex_local",
+      adapterConfig: {},
+      runtimeConfig: {},
+      permissions: {},
+    });
+
+    await db.insert(heartbeatRuns).values(
+      Array.from({ length: 10 }, (_, i) => ({
+        id: randomUUID(),
+        companyId,
+        agentId,
+        invocationSource: "assignment" as const,
+        status: "succeeded" as const,
+        contextSnapshot: { issueId },
+        createdAt: new Date(Date.now() - i * 1_000),
+      })),
+    );
+
+    const runs = await activityService(db).runsForIssue(companyId, issueId, { limit: 5 });
+
+    expect(runs.length).toBe(5);
+  });
+
   it("returns compact usage and result summaries for issue runs", async () => {
     const companyId = randomUUID();
     const agentId = randomUUID();
